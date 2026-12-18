@@ -106,6 +106,10 @@ struct mtmd_image_preprocessor_dyn_size : mtmd_image_preprocessor {
 struct mtmd_image_preprocessor_longest_edge : mtmd_image_preprocessor {
     mtmd_image_preprocessor_longest_edge(const clip_ctx * ctx) : mtmd_image_preprocessor(ctx) {}
     bool preprocess(const clip_image_u8 & img, clip_image_f32_batch & output) override;
+
+    static clip_image_size get_target_size(const clip_hparams & hparams, const clip_image_size & original_size);
+    // cv2.INTER_CUBIC on float32 pixels, without antialiasing or clipping; output values are in [0, 255] / 255
+    static void resize_bicubic_opencv(const clip_image_u8 & src, clip_image_f32 & dst, const clip_image_size & size);
 };
 
 // custom llava-uhd slicing logic for LFM2

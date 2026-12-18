@@ -1543,6 +1543,14 @@ llama_build_and_test(test-mtmd-c-api.c)
 target_link_libraries(${LLAMA_TEST_NAME} PRIVATE mtmd)
 unset(LLAMA_TEST_NAME)
 
+if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
+    # uses mtmd internals that are not exported from a Windows DLL
+    llama_build_and_test(test-mtmd-pixtral-resize.cpp)
+    target_include_directories(test-mtmd-pixtral-resize PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd)
+    target_link_libraries(test-mtmd-pixtral-resize PRIVATE mtmd)
+    inferssd_ci_test(test-mtmd-pixtral-resize test-mtmd-pixtral-resize)
+endif()
+
 llama_build_and_test(ssd/test-mmproj-elastic-headroom.cpp)
 target_include_directories(test-mmproj-elastic-headroom PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
 target_link_libraries(test-mmproj-elastic-headroom PRIVATE mtmd)

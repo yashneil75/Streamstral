@@ -32,6 +32,7 @@ enum resize_algo {
     RESIZE_ALGO_BILINEAR, // stretch to target resolution
     RESIZE_ALGO_BICUBIC, // center-crop when aspect ratio doesn't match
     RESIZE_ALGO_BICUBIC_PILLOW,
+    RESIZE_ALGO_BICUBIC_OPENCV, // cv2.INTER_CUBIC on float32 pixels, without antialiasing or clipping
     // RESIZE_ALGO_LANCZOS, // TODO
 };
 
@@ -52,6 +53,7 @@ struct clip_hparams {
     int32_t image_max_pixels = -1;
     resize_algo image_resize_algo = RESIZE_ALGO_BICUBIC;
     bool image_resize_pad = true; // if false, center-crop will be applied when resizing
+    bool image_round_half_even = false; // longest-edge downscale rounds .5 to even before alignment, like Python round()
     std::array<uint8_t, 3> image_pad_color = {0, 0, 0};
 
     // (preprocessor) for llava-uhd style models

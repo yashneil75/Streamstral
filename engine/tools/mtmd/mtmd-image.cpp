@@ -881,22 +881,122 @@ bool mtmd_image_preprocessor_dyn_size::preprocess(const clip_image_u8 & img, cli
 // mtmd_image_preprocessor_longest_edge
 //
 
-bool mtmd_image_preprocessor_longest_edge::preprocess(const clip_image_u8 & img, clip_image_f32_batch & output) {
+clip_image_size mtmd_image_preprocessor_longest_edge::get_target_size(const clip_hparams & hparams, const clip_image_size & original_size) {
     GGML_ASSERT(hparams.image_longest_edge > 0);
-    clip_image_u8 resized_image;
-    const clip_image_size original_size{img.nx, img.ny};
     // the original pixtral model doesn't have n_merge
     const int cur_merge = hparams.n_merge == 0 ? 1 : hparams.n_merge;
-    const clip_image_size target_size = img_tool::calc_size_preserved_ratio(
-        original_size,
-        hparams.patch_size * cur_merge,
-        hparams.image_longest_edge);
-    img_tool::resize(img, resized_image, target_size,
-                        hparams.image_resize_algo,
-                        hparams.image_resize_pad,
-                        hparams.image_pad_color);
+    const int align_size = hparams.patch_size * cur_merge;
+    if (!hparams.image_round_half_even) {
+        return img_tool::calc_size_preserved_ratio(original_size, align_size, hparams.image_longest_edge);
+    }
+
+    // Mistral image processor: shrink so the longest edge fits (Python round()), then align each edge up
+    clip_image_size size = original_size;
+    const double ratio = double(std::max(size.width, size.height)) / hparams.image_longest_edge;
+    if (ratio > 1.0) {
+        size.width  = std::max(1, static_cast<int>(std::nearbyint(size.width  / ratio)));
+        size.height = std::max(1, static_cast<int>(std::nearbyint(size.height / ratio)));
+    }
+    clip_image_size target = img_tool::calc_size_preserved_ratio(
+        size, align_size, std::min(hparams.image_longest_edge, std::max(size.width, size.height)));
+    const float h = size.height;
+    const float w = size.width;
+    auto ceil_by_factor  = [align_size](float x) { return static_cast<int>(std::ceil(x / align_size)) * align_size; };
+    auto floor_by_factor = [align_size](float x) { return static_cast<int>(std::floor(x / align_size)) * align_size; };
+    const int max_pixels = std::max(0, hparams.image_max_pixels);
+    const int min_pixels = std::max(0, hparams.image_min_pixels);
+    if (max_pixels > 0 && (int64_t) target.width * target.height > max_pixels) {
+        const float beta = std::sqrt(h * w / max_pixels);
+        target.height = std::max(align_size, floor_by_factor(h / beta));
+        target.width  = std::max(align_size, floor_by_factor(w / beta));
+    } else if (min_pixels > 0 && (int64_t) target.width * target.height < min_pixels) {
+        const float beta = std::sqrt(min_pixels / (h * w));
+        target.height = ceil_by_factor(h * beta);
+        target.width  = ceil_by_factor(w * beta);
+    }
+    if (max_pixels > 0 && (int64_t) target.width * target.height > max_pixels) {
+        int & long_edge  = target.width > target.height ? target.width  : target.height;
+        int & short_edge = target.width > target.height ? target.height : target.width;
+        long_edge = std::max(align_size, max_pixels / short_edge / align_size * align_size);
+    }
+    return target;
+}
+
+void mtmd_image_preprocessor_longest_edge::resize_bicubic_opencv(const clip_image_u8 & src, clip_image_f32 & dst, const clip_image_size & size) {
+    dst.nx = size.width;
+    dst.ny = size.height;
+    dst.buf.resize(3 * (size_t) size.width * size.height);
+    if (src.nx == size.width && src.ny == size.height) {
+        for (size_t i = 0; i < src.buf.size(); ++i) {
+            dst.buf[i] = src.buf[i] / 255.0f;
+        }
+        return;
+    }
+
+    struct filter {
+        int   idx[4];
+        float w[4];
+    };
+    auto filters = [](int in, int out) {
+        std::vector<filter> result(out);
+        const double scale = double(in) / out;
+        constexpr float a = -0.75f; // cv2 INTER_CUBIC coefficient
+        for (int i = 0; i < out; ++i) {
+            const float pos  = (i + 0.5) * scale - 0.5;
+            const int   base = int(std::floor(pos));
+            const float x    = pos - base;
+            const float y    = 1.0f - x;
+            auto & f = result[i];
+            for (int j = 0; j < 4; ++j) {
+                f.idx[j] = std::max(0, std::min(base + j - 1, in - 1));
+            }
+            f.w[0] = a*x*y*y;
+            f.w[1] = ((a + 2)*x - (a + 3))*x*x + 1;
+            f.w[2] = ((a + 2)*y - (a + 3))*y*y + 1;
+            f.w[3] = 1 - f.w[0] - f.w[1] - f.w[2];
+        }
+        return result;
+    };
+
+    const auto cols = filters(src.nx, size.width);
+    const auto rows = filters(src.ny, size.height);
+    size_t offset = 0;
+    for (const auto & row : rows) {
+        for (const auto & col : cols) {
+            float rgb[3] = {};
+            for (int j = 0; j < 4; ++j) {
+                for (int i = 0; i < 4; ++i) {
+                    const uint8_t * pixel = &src.buf[3 * ((size_t) row.idx[j] * src.nx + col.idx[i])];
+                    const float w = col.w[i] * row.w[j];
+                    for (int c = 0; c < 3; ++c) {
+                        rgb[c] += pixel[c] * w;
+                    }
+                }
+            }
+            for (float v : rgb) {
+                dst.buf[offset++] = v / 255.0f;
+            }
+        }
+    }
+}
+
+bool mtmd_image_preprocessor_longest_edge::preprocess(const clip_image_u8 & img, clip_image_f32_batch & output) {
+    const clip_image_size target_size = get_target_size(hparams, {img.nx, img.ny});
     clip_image_f32_ptr img_f32(clip_image_f32_init());
-    img_u8_to_f32(resized_image, *img_f32, hparams.image_mean, hparams.image_std);
+    if (hparams.image_resize_algo == RESIZE_ALGO_BICUBIC_OPENCV) {
+        resize_bicubic_opencv(img, *img_f32, target_size);
+        for (size_t i = 0; i < img_f32->buf.size(); ++i) {
+            const int c = i % 3;
+            img_f32->buf[i] = (img_f32->buf[i] - hparams.image_mean[c]) / hparams.image_std[c];
+        }
+    } else {
+        clip_image_u8 resized_image;
+        img_tool::resize(img, resized_image, target_size,
+                            hparams.image_resize_algo,
+                            hparams.image_resize_pad,
+                            hparams.image_pad_color);
+        img_u8_to_f32(resized_image, *img_f32, hparams.image_mean, hparams.image_std);
+    }
     output.entries.push_back(std::move(img_f32));
     return true;
 }

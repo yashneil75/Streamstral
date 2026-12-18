@@ -16,7 +16,7 @@ The table covers the entries in [`LLM_ARCH_NAMES`](../../engine/src/llama-arch.c
 
 | Model family | Supported GGUF architecture IDs |
 | --- | --- |
-| Llama 1–4, Mistral 7B, Mixtral, Mistral 3/4/Large 4, Mistral NemoChonk (text; its MTP head and vision encoder are not loaded). Llama and Mistral derivatives include Chinese LLaMA/Alpaca, Koala, Vigogne, GritLM 7B/8x7B and Bielik 11B v2.3. | `llama`, `llama4`, `mistral3`, `mistral4`, `mistral-large4`, `nemochonk` |
+| Llama 1–4, Mistral 7B, Mixtral, Mistral 3/4/Large 4, Mistral NemoChonk (its MTP head is not loaded). Llama and Mistral derivatives include Chinese LLaMA/Alpaca, Koala, Vigogne, GritLM 7B/8x7B and Bielik 11B v2.3. | `llama`, `llama4`, `mistral3`, `mistral4`, `mistral-large4`, `nemochonk` |
 | Qwen, Qwen2/2.5, Qwen3, Qwen3-Next, Qwen3.5 and later Qwen variants using these IDs | `qwen`, `qwen2`, `qwen2moe`, `qwen2vl`, `qwen3`, `qwen3moe`, `qwen3next`, `qwen3vl`, `qwen3vlmoe`, `qwen35`, `qwen35moe`, `qwen4exp` |
 | Amazon Ergo | `ergo` |
 | DeepSeek, GigaChat-20B-A3B, DeepSeek-V2/V3/V3.2/V4/V4.1 and R1 GGUFs, DeepSeek-OCR | `deepseek`, `deepseek2`, `deepseek2-ocr`, `deepseek32`, `deepseek4`, `deepseek41` |
@@ -38,4 +38,4 @@ The table covers the entries in [`LLM_ARCH_NAMES`](../../engine/src/llama-arch.c
 
 ## Multimodal models
 
-The native server accepts a matching projector GGUF with `--mmproj`. Supported image-input families include LLaVA 1.5/1.6, MiniCPM-V, Pixtral, InternVL 2.5/3, Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Qwen4-35B-A3B (F16 projector), LFM2-VL and the vision-capable Gemma 3/4 variants. Supported audio-input families include Ultravox 0.5, Voxtral Mini, Qwen2-Audio, Qwen3-ASR and Gemma 4 E2B/E4B. Qwen2.5-Omni supports image and audio input. [InferSSD projector dispatch](../../engine/tools/mtmd/clip.cpp) · [llama.cpp multimodal model list](https://github.com/ggml-org/llama.cpp/blob/08dc1cea9e96f2f6fab5ba0dcb29d5f2b802090d/docs/multimodal.md#pre-quantized-models)
+The native server accepts a matching projector GGUF with `--mmproj`. Supported image-input families include LLaVA 1.5/1.6, MiniCPM-V, Pixtral (including the Mistral NemoChonk projector), InternVL 2.5/3, Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Qwen4-35B-A3B (F16 projector), LFM2-VL and the vision-capable Gemma 3/4 variants. Supported audio-input families include Ultravox 0.5, Voxtral Mini, Qwen2-Audio, Qwen3-ASR and Gemma 4 E2B/E4B. Qwen2.5-Omni supports image and audio input. [InferSSD projector dispatch](../../engine/tools/mtmd/clip.cpp) · [llama.cpp multimodal model list](https://github.com/ggml-org/llama.cpp/blob/08dc1cea9e96f2f6fab5ba0dcb29d5f2b802090d/docs/multimodal.md#pre-quantized-models)

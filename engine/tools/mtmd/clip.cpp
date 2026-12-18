@@ -1275,7 +1275,29 @@ struct clip_model_loader {
                         hparams.image_resize_algo = RESIZE_ALGO_BILINEAR;
                         hparams.rope_theta = 10000.0f;
                         get_u32(KEY_SPATIAL_MERGE_SIZE, hparams.n_merge, false);
-                        hparams.set_limit_image_tokens(8, 1024);
+                        std::string algo;
+                        get_string(KEY_IMAGE_RESIZE_ALGO, algo, false);
+                        if (algo == "bicubic_opencv") {
+                            // the Mistral image processor: downscale so the longest edge fits, rounding half
+                            // to even, then align up to merged patches with cv2.INTER_CUBIC on float pixels
+                            get_u32(KEY_PREPROC_IMAGE_SIZE, hparams.image_longest_edge);
+                            const int64_t patch_size = int64_t(hparams.patch_size) * std::max(1, hparams.n_merge);
+                            if (hparams.image_longest_edge <= 0 || patch_size <= 0) {
+                                throw std::runtime_error("Pixtral longest-edge preprocessing needs a positive image and patch size");
+                            }
+                            const int64_t n_tokens_per_side = (hparams.image_longest_edge + patch_size - 1) / patch_size;
+                            if (n_tokens_per_side * patch_size > std::sqrt(std::numeric_limits<int>::max())) {
+                                throw std::runtime_error("Pixtral preprocessing image size is too large");
+                            }
+                            hparams.image_resize_algo     = RESIZE_ALGO_BICUBIC_OPENCV;
+                            hparams.image_resize_pad      = false;
+                            hparams.image_round_half_even = true;
+                            hparams.set_limit_image_tokens(0, n_tokens_per_side * n_tokens_per_side);
+                        } else if (!algo.empty()) {
+                            throw std::runtime_error("unsupported Pixtral image resize algorithm: " + algo);
+                        } else {
+                            hparams.set_limit_image_tokens(8, 1024);
+                        }
                         hparams.set_warmup_n_tokens(256); // avoid OOM on warmup
                     } break;
                 case PROJECTOR_TYPE_LIGHTONOCR:
