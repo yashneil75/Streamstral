@@ -1848,7 +1848,7 @@ struct ssd_cpu_sink {
                         if (pre_weight) { value *= pw; }
                         else if (ub) { value += ub[row]; }
                         if (has_us) { value *= us; }
-                        w.hidden[row] = ssd_cpu_sink_relu_sqr(value);
+                        w.hidden[row] = ssd_cpu_sink_relu_sqr(value, swiglu_limit);
                     }
                 } else if (!is_down && bf16_up_gate) {
                     const int act_kind = activation_kind;
@@ -5908,9 +5908,10 @@ static bool sink_activation_valid(const ssd_cpu_sink_activation * activation) {
             return !std::isnan(activation->swiglu_limit) && activation->swiglu_limit > 1e-6f;
         case SSD_CPU_SINK_ACTIVATION_SWIGLU_OAI_MOE:
             return std::isfinite(activation->swiglu_limit) && activation->swiglu_limit > 1e-6f;
+        case SSD_CPU_SINK_ACTIVATION_RELU_SQR:
+            return ssd_cpu_sink_relu_sqr_limit_valid(activation->swiglu_limit);
         case SSD_CPU_SINK_ACTIVATION_SWIGLU:
         case SSD_CPU_SINK_ACTIVATION_GEGLU:
-        case SSD_CPU_SINK_ACTIVATION_RELU_SQR:
         case SSD_CPU_SINK_ACTIVATION_REGLU:
             return true;
         default:

@@ -49,6 +49,7 @@ __global__ void generic_activate(const float * up_gate, const float * up_bias, c
     if (kind == SSD_VRAM_ACTIVATION_RELU_SQR) {
         float u = pre_weights ? up_gate[index] * scale : (up_gate[index] + (up_bias ? up_bias[index] : 0.f));
         if (up_scales) { u *= up_scales[hit]; }
+        if (swiglu_limit > 0.f) { u = tanhf(u * (1.0f / swiglu_limit)) * swiglu_limit; }
         const float positive = u > 0.f ? u : 0.f;
         hidden[index] = positive * positive;
         return;
@@ -267,6 +268,11 @@ struct generic_engine {
             if (!std::isfinite(activation.situ_beta) || activation.situ_beta <= 0.0f ||
                     !std::isfinite(activation.situ_linear_beta)) {
                 throw std::runtime_error("generic VRAM engine invalid SiTU parameters");
+            }
+        } else if (activation.kind == SSD_VRAM_ACTIVATION_RELU_SQR) {
+            if (activation.swiglu_limit != 0.0f &&
+                    (!std::isfinite(activation.swiglu_limit) || activation.swiglu_limit <= 1e-6f)) {
+                throw std::runtime_error("generic VRAM engine invalid squared-ReLU clamp");
             }
         } else if (activation.kind != SSD_VRAM_ACTIVATION_SWIGLU &&
                 activation.kind != SSD_VRAM_ACTIVATION_GEGLU &&

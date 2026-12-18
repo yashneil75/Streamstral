@@ -1443,6 +1443,8 @@ struct llm_graph_context {
     llm_graph_input_attn_kv * build_attn_inp_kv() const;
     llm_graph_input_attn_kv_msa * build_attn_inp_kv_msa(bool msa_enabled) const;
 
+    // mask, if given, replaces the input's kq mask: a dense mask of its shape, or, with n_kv_max > 0, the I32 cells
+    // [n_kv_max, n_tokens/n_stream, 1, n_stream] each query attends (sparse flash attention)
     ggml_tensor * build_attn(
             llm_graph_input_attn_kv * inp,
             ggml_tensor * wo,
@@ -1455,7 +1457,9 @@ struct llm_graph_context {
             ggml_tensor * sinks, // [n_head_q]
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v] // TODO: remove
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+            ggml_tensor * mask     = nullptr,
+                int64_t   n_kv_max = 0) const;
 
     llm_graph_input_attn_k  * build_attn_inp_k() const;
 

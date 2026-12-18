@@ -130,6 +130,8 @@ struct llama_hparams {
     float    expert_weights_scale    = 0.0f;
     float    expert_weights_norm_eps = 0.0f; // > 0: weights / (sum + eps), else the sum is clamped
     bool     expert_weights_norm     = false;
+    bool     router_bias_on_logits   = false; // the selection bias is added to the router logits, not the probabilities
+    float    relu_clamp              = 0.0f;  // > 0: squared ReLU of L*tanh(x/L) with L = relu_clamp
     bool     expert_router_f32       = false; // compute the router logits in F32
     uint32_t expert_gating_func   = LLAMA_EXPERT_GATING_FUNC_TYPE_NONE;
     uint32_t moe_every_n_layers   = 0;
@@ -191,6 +193,8 @@ struct llama_hparams {
     uint32_t ssm_d_state = 0;
     uint32_t ssm_dt_rank = 0;
     uint32_t ssm_n_group = 0;
+    uint32_t ssm_householder_count = 0; // > 0: gated delta-product, this many delta updates per token
+    float    ssm_decay_min         = 0.0f; // < 0: the log decay is clamped to [ssm_decay_min, 0]
 
     // for Kimi Linear KDA
     uint32_t n_embd_head_kda = 0;

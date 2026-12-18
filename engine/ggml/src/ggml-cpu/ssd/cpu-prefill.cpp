@@ -48,9 +48,10 @@ static bool prefill_activation_valid(const ssd_cpu_sink_activation * activation)
             return !std::isnan(activation->swiglu_limit) && activation->swiglu_limit > 1e-6f;
         case SSD_CPU_SINK_ACTIVATION_SWIGLU_OAI_MOE:
             return std::isfinite(activation->swiglu_limit) && activation->swiglu_limit > 1e-6f;
+        case SSD_CPU_SINK_ACTIVATION_RELU_SQR:
+            return ssd_cpu_sink_relu_sqr_limit_valid(activation->swiglu_limit);
         case SSD_CPU_SINK_ACTIVATION_SWIGLU:
         case SSD_CPU_SINK_ACTIVATION_GEGLU:
-        case SSD_CPU_SINK_ACTIVATION_RELU_SQR:
         case SSD_CPU_SINK_ACTIVATION_REGLU:
             return true;
         default:
@@ -439,7 +440,8 @@ struct ssd_cpu_prefill {
                     if (self.activation_config.weight_before_ffn) { value *= self.weights[columns[column].slots.front()]; }
                     else if (self.up_bias_row) { value += self.up_bias_row[row]; }
                     if (self.has_up_scale) { value *= self.up_scale_val; }
-                    self.activation[column * self.hidden + row] = ssd_cpu_sink_relu_sqr(value);
+                    self.activation[column * self.hidden + row] =
+                        ssd_cpu_sink_relu_sqr(value, self.activation_config.swiglu_limit);
                 }
                 return;
             }

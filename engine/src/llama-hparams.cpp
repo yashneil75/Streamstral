@@ -181,6 +181,12 @@ uint32_t llama_hparams::n_embd_r() const {
         return 2 * (ssm_d_conv - 1) * n_cca_qk;
     }
 
+    if (ssm_householder_count != 0) {
+        // for gated delta-product layers: q, then householder_count k and v
+        const uint32_t q = ssm_n_group * ssm_d_state;
+        return (ssm_d_conv - 1) * (q + ssm_householder_count * (q + ssm_d_inner));
+    }
+
     if (n_embd_head_kda != 0) {
         // for Kimi KDA layers
         // Conv state for Q, K, V: 3 * (d_conv - 1) * n_head * head_dim
@@ -203,6 +209,11 @@ uint32_t llama_hparams::n_embd_s() const {
     if (n_cca_qk != 0) {
         // for ZAYA1 CCA layers: the delayed value of the previous token
         return n_embd_v_gqa() / 2;
+    }
+
+    if (ssm_householder_count != 0) {
+        // for gated delta-product layers: a square d_state state per head, the values padded to it
+        return ssm_d_state * ssm_d_state * ssm_n_group;
     }
 
     if (n_embd_head_kda != 0) {

@@ -8,9 +8,17 @@
 #include <functional>
 #include "ggml-ssd/telemetry/telemetry.h"
 
-inline float ssd_cpu_sink_relu_sqr(float value) {
+// relu(u)^2, or with limit > 0 relu(limit*tanh(u/limit))^2: the scalar expressions of the graph's scale, tanh,
+// scale, relu and sqr CPU kernels, so each value is bit-identical to the graph's
+inline float ssd_cpu_sink_relu_sqr(float value, float limit) {
+    if (limit > 0.0f) { value = std::tanh(value * (1.0f / limit)) * limit; }
     const float positive = value > 0.0f ? value : 0.0f;
     return positive * positive;
+}
+
+// a squared ReLU takes no limit (0) or a finite positive one
+inline bool ssd_cpu_sink_relu_sqr_limit_valid(float limit) {
+    return limit == 0.0f || (std::isfinite(limit) && limit > 1e-6f);
 }
 
 inline bool ssd_cpu_sink_is_vec_glu(int kind) noexcept {

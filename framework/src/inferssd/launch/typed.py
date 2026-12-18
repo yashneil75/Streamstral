@@ -227,6 +227,7 @@ ROUTED_ONLY = (
     "mistral-large4",
     "mistral3",
     "mistral4",
+    "nemochonk",
     "nemotron_h_moe",
     "olmoe",
     "phimoe",

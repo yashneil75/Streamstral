@@ -2565,7 +2565,10 @@ void llama_context::sched_reserve() {
             bool gdn_device_mismatch = false;
             for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
                 ggml_tensor * n = ggml_graph_node(gf, i);
-                if (n->op != GGML_OP_GATED_DELTA_NET) {
+                // a model that runs several delta-rule updates a token (NemoChonk) runs the chunked op in a one-token
+                // ubatch too: the chunked check below covers those nodes
+                if (n->op != GGML_OP_GATED_DELTA_NET ||
+                        strncmp(n->name, LLAMA_TENSOR_NAME_FGDN_CH "-", strlen(LLAMA_TENSOR_NAME_FGDN_CH) + 1) == 0) {
                     continue;
                 }
                 ggml_backend_dev_t device_gdn = ggml_backend_get_device(ggml_backend_sched_get_tensor_backend(sched.get(), n));
@@ -6258,6 +6261,13 @@ void llama_context::set_inkling2_rel_bias_budget_for_test(uint64_t bytes) {
 }
 
 uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
+    if (model.arch == LLM_ARCH_NEMOCHONK) {
+        // the delta net runs ssm_householder_count steps a token: the unfused chunk loop scales with the steps
+        if (cparams.fused_gdn_ch && !cparams.auto_fgdn) {
+            return std::max<uint32_t>(1024u, 64u * model.n_tensors());
+        }
+        return std::max<uint32_t>(n_tokens * model.hparams.ssm_householder_count * 40, 64u * model.n_tensors());
+    }
     if (model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT || model.arch == LLM_ARCH_RAON1_MINI) {
         if (cparams.fused_gdn_ch && !cparams.auto_fgdn) {
             return std::max<uint32_t>(1024u, 64u * model.n_tensors());

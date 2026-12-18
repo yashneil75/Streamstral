@@ -90,7 +90,7 @@ def test_ungated_drive_measurements_use_two_reads_per_expert():
 def test_routed_decoder_uses_gguf_defaults(tmp_path, arch):
     inputs, spec, host, adapter, out = setup(tmp_path, automatic=True)
     # Exercise the launcher after the engine has admitted the layout, not native loading.
-    ungated = arch in ("ergo", "nemotron_h_moe")
+    ungated = arch in ("ergo", "nemochonk", "nemotron_h_moe")
     raw = (
         validate(ungated_facts(arch, spec.model))
         if ungated

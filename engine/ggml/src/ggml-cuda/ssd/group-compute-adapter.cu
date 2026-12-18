@@ -65,6 +65,7 @@ __global__ void group_activate(const float * up, const float * gate, const float
     float u = route_weights ? up[i] * scale : (up[i] + (up_bias ? up_bias[row] : 0.f));
     if (has_up_scale) { u *= up_scale; }
     if (kind == SSD_VRAM_ACTIVATION_RELU_SQR) {
+        if (swiglu_limit > 0.f) { u = tanhf(u * (1.0f / swiglu_limit)) * swiglu_limit; }
         const float positive = u > 0.f ? u : 0.f;
         hidden[i] = positive * positive;
     } else {
@@ -432,6 +433,10 @@ struct group_engine {
         } else if (a.kind == SSD_VRAM_ACTIVATION_SITU) {
             if (!std::isfinite(a.situ_beta) || a.situ_beta <= 0.0f || !std::isfinite(a.situ_linear_beta)) {
                 throw std::runtime_error("grouped VRAM engine invalid SiTU parameters");
+            }
+        } else if (a.kind == SSD_VRAM_ACTIVATION_RELU_SQR) {
+            if (a.swiglu_limit != 0.0f && (!std::isfinite(a.swiglu_limit) || a.swiglu_limit <= 1e-6f)) {
+                throw std::runtime_error("grouped VRAM engine invalid squared-ReLU clamp");
             }
         } else if (a.kind != SSD_VRAM_ACTIVATION_SWIGLU &&
                 a.kind != SSD_VRAM_ACTIVATION_GEGLU &&

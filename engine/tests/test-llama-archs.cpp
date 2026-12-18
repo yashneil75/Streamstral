@@ -659,6 +659,21 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     ms.add_kv(LLM_KV_SSM_STATE_SIZE,            uint32_t(128));
     ms.add_kv(LLM_KV_SSM_TIME_STEP_RANK,        n_head);
     ms.add_kv(LLM_KV_SSM_GROUP_COUNT,           arch == LLM_ARCH_PLAMO2 ? 0 : uint32_t(2));
+    if (arch == LLM_ARCH_NEMOCHONK) {
+        // a GDP layer with a dense FFN, then an MQA layer with a shortcut latent MoE
+        std::vector<uint32_t> kv(n_block), ff(n_block), ff_exp(n_block);
+        kv[1] = 1;
+        ff[0] = ff_exp[1] = n_ff;
+        ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV,    kv);
+        ms.add_kv(LLM_KV_FEED_FORWARD_LENGTH,        ff);
+        ms.add_kv(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, ff_exp);
+        ms.add_kv(LLM_KV_SSM_INNER_SIZE,             n_head*64);
+        ms.add_kv(LLM_KV_HYPER_CONNECTION_COUNT,     uint32_t(3));
+        ms.add_kv(LLM_KV_ROUTER_BIAS_SPACE,          "logit");
+        ms.add_kv(LLM_KV_MOE_LATENT_SIZE,            n_embd/2);
+        ms.add_kv(LLM_KV_EXPERT_WEIGHTS_SCALE,       3.16f);
+        ms.add_kv(LLM_KV_EXPERT_WEIGHTS_NORM,        true);
+    }
     ms.add_kv(LLM_KV_KDA_HEAD_DIM,              uint32_t(128));
     ms.add_kv(LLM_KV_WKV_HEAD_SIZE,             n_embd/n_head);
     ms.add_kv(LLM_KV_SHORTCONV_L_CACHE,         uint32_t(3));
@@ -926,6 +941,7 @@ static bool moe_mandatory(const llm_arch arch) {
         case LLM_ARCH_DEEPSEEK4:
         case LLM_ARCH_GLM5_NEXT:
         case LLM_ARCH_MISTRAL_LARGE4:
+        case LLM_ARCH_NEMOCHONK:
         case LLM_ARCH_HY_V4:
         case LLM_ARCH_HY_V4_FLASH:
         case LLM_ARCH_MIMO2:
@@ -4911,6 +4927,158 @@ static int test_inkling2_exps_scale(const size_t seed, const ggml_log_level log_
     return all_ok ? 0 : 1;
 }
 
+// NemoChonk's routed experts streamed by the SSD expert executor (deferred, prefill and decode) give the logits the
+// resident graph gives, bit for bit: the executor runs its latent experts with the relu² soft clamp the graph applies.
+static int test_nemochonk_ssd(const size_t seed, const ggml_log_level log_level) {
+    struct user_data_t {
+        ggml_log_callback callback;
+        void * user_data;
+        ggml_log_level min_level;
+    };
+    user_data_t ud;
+    llama_log_get(&ud.callback, &ud.user_data);
+    ud.min_level = log_level;
+    llama_log_set([](ggml_log_level level, const char * text, void * user_data) {
+        const user_data_t * ud = (const user_data_t *) user_data;
+        ud->callback(level >= ud->min_level ? level : GGML_LOG_LEVEL_DEBUG, text, ud->user_data);
+    }, &ud);
+    struct restore_log {
+        user_data_t & ud;
+        ~restore_log() { llama_log_set(ud.callback, ud.user_data); }
+    } restore{ud};
+
+    const uint32_t n_prompt = 24;
+    const std::vector<llama_token> tokens = get_tokens(n_prompt + 4, 128, seed);
+    gguf_context_ptr kv = get_gguf_ctx(LLM_ARCH_NEMOCHONK, /* moe */ true);
+    auto base = get_model_and_ctx(kv.get(), nullptr, seed, {});
+    const std::string path = "test-nemochonk-ssd.gguf";
+    struct remove_file {
+        std::string path;
+        ~remove_file() { std::remove(path.c_str()); }
+    } cleanup{ path };
+    // The fixture's weights (all N(0, 0.01)) leave the routed experts' output far below the logits' precision: the file
+    // holds every matrix at unit gain (N(0, 1/fan-in)), every norm weight near one and hyper-connections that keep
+    // their streams, so the experts' activation, its soft clamp included, shows in the logits. Its routed experts in
+    // Q8_0, a format the CPU sink computes.
+    {
+        gguf_context_ptr out(gguf_init_empty());
+        gguf_set_kv(out.get(), kv.get());
+        std::vector<std::pair<std::string, const ggml_tensor *>> tensors;
+        size_t bytes = 0;
+        const auto ends_with = [](const std::string & name, const char * suffix) {
+            const size_t n = strlen(suffix);
+            return name.size() >= n && name.compare(name.size() - n, n, suffix) == 0;
+        };
+        for (const auto & named : base.first->tensors_by_name) {
+            // the per-expert scales the fixture adds as optional tensors, which a NemoChonk checkpoint does not have
+            if (ends_with(named.first, "exps.scale") || ends_with(named.first, "exps.input_scale")) {
+                continue;
+            }
+            if (std::find_if(tensors.begin(), tensors.end(), [&](const auto & t) { return t.first == named.first; }) ==
+                    tensors.end()) {
+                tensors.emplace_back(named);
+                bytes += ggml_nbytes(named.second) + ggml_tensor_overhead() + GGML_MEM_ALIGN;
+            }
+        }
+        const ggml_init_params params = { bytes, nullptr, false };
+        ggml_context_ptr ctx(ggml_init(params));
+        size_t n_experts = 0;
+        for (const auto & [name, t] : tensors) {
+            GGML_ASSERT(t->type == GGML_TYPE_F32 && ggml_is_contiguous(t));
+            const bool expert = name.find("_exps.weight") != std::string::npos;
+            const bool norm   = name.find("norm") != std::string::npos;
+            std::vector<float> data(ggml_nelements(t));
+            std::memcpy(data.data(), t->data, ggml_nbytes(t));
+            std::mt19937 gen(std::hash<std::string>{}(name) + seed);
+            if (norm) {
+                std::normal_distribution<float> dis(1.0f, 0.1f);
+                for (float & v : data) { v = dis(gen); }
+            } else if (name.find("hc_") != std::string::npos) {
+                // the hyper-connections: each stream mostly kept by a mix, a read and a write near one half
+                std::normal_distribution<float> dis(0.0f, 0.1f);
+                const bool mix = name.find("_mix") != std::string::npos;
+                for (size_t i = 0; i < data.size(); ++i) {
+                    data[i] = dis(gen) + (mix ? (i % size_t(t->ne[0]) == i / size_t(t->ne[0]) ? 1.0f : 0.0f) : 0.5f);
+                }
+            } else if (ggml_n_dims(t) >= 2 && name != "token_embd.weight") {
+                std::normal_distribution<float> dis(0.0f, 1.0f / std::sqrt(float(t->ne[0])));
+                for (float & v : data) { v = dis(gen); }
+            }
+            const ggml_type type = expert ? GGML_TYPE_Q8_0 : GGML_TYPE_F32;
+            ggml_tensor * w = ggml_new_tensor(ctx.get(), type, ggml_n_dims(t), t->ne);
+            ggml_set_name(w, name.c_str());
+            if (expert) {
+                ggml_quantize_chunk(type, data.data(), w->data, 0, ggml_nrows(t), t->ne[0], nullptr);
+                n_experts++;
+            } else {
+                std::memcpy(w->data, data.data(), ggml_nbytes(t));
+            }
+            gguf_add_tensor(out.get(), w);
+        }
+        if (n_experts == 0) {
+            throw std::runtime_error("the NemoChonk fixture has no routed experts");
+        }
+        if (!gguf_write_to_file(out.get(), path.c_str(), false)) {
+            throw std::runtime_error("failed to write " + path);
+        }
+    }
+
+    // the prompt as one batch between the phase's begin and end, then its next tokens one at a time
+    const auto run = [&](bool use_ssd, double * sink_us) {
+        llama_model_params mparams = llama_model_default_params();
+        mparams.progress_callback = silent_model_load_progress;
+        ggml_backend_dev_t no_devices[] = { nullptr };
+        mparams.devices = no_devices;
+        mparams.use_mmap = true;
+        mparams.defer_experts = use_ssd;
+        llama_model_ptr m(llama_model_load_from_file(path.c_str(), mparams));
+        if (!m) {
+            throw std::runtime_error("failed to load " + path);
+        }
+        std::unique_ptr<llama_ssd_options, decltype(&llama_ssd_options_free)> ssd_opts(nullptr, llama_ssd_options_free);
+        if (use_ssd) {
+            // the routed experts read from the model's own file
+            const std::string source = "[\"" + path + "\"]";
+            const llama_ssd_override expert_source = { "expert.source", source.c_str() };
+            char err[512] = {};
+            ssd_opts.reset(llama_ssd_options_create(nullptr, &expert_source, 1, nullptr, err, sizeof(err)));
+            if (!ssd_opts || !llama_ssd_options_has_experts(ssd_opts.get())) {
+                throw std::runtime_error(std::string("failed to create SSD options: ") + err);
+            }
+        }
+        llama_context_params cparams = get_ctx_params(false);
+        cparams.n_threads       = 2;
+        cparams.n_threads_batch = 2;
+        cparams.ssd_options     = ssd_opts.get();
+        llama_context_ptr c(llama_init_from_model(m.get(), cparams));
+        if (!c) {
+            throw std::runtime_error("failed to create context for " + path);
+        }
+        if (use_ssd && !llama_ssd_prefill_phase(c.get(), true, n_prompt, n_prompt)) {
+            throw std::runtime_error("failed to begin SSD prefill phase");
+        }
+        std::vector<float> logits = decode_range(c.get(), tokens, 0, n_prompt);
+        if (use_ssd && !llama_ssd_prefill_phase(c.get(), false, 0, 0)) {
+            throw std::runtime_error("failed to end SSD prefill phase");
+        }
+        for (size_t p = n_prompt; p < tokens.size(); ++p) {
+            const std::vector<float> next = decode_range(c.get(), tokens, p, p + 1);
+            logits.insert(logits.end(), next.begin(), next.end());
+        }
+        *sink_us = llama_ssd_sink_time_us(c.get());
+        return logits;
+    };
+
+    double sink_resident = 0.0;
+    double sink_ssd      = 0.0;
+    const std::vector<float> resident = run(false, &sink_resident);
+    const std::vector<float> streamed = run(true, &sink_ssd);
+    const bool ok = !resident.empty() && resident == streamed && sink_ssd > 0.0;
+    printf("%s: resident vs SSD experts: %s (nmse %.3g, sink %.0f us) -> %s\n", __func__,
+        resident == streamed ? "identical" : "DIFFERENT", nmse(resident, streamed), sink_ssd, ok ? "OK" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 // Regression test for Inkling2 relative-position bias query tiling:
 // verifies derived memory/buffer budget policy (including measured exhaustion vs. missing telemetry),
 // FlashAttention query-tile alignment boundaries, Vulkan GET_ROWS 256-byte offset alignment,
@@ -6169,6 +6337,7 @@ int main(int argc, char ** argv) {
     bool dump_ops = false;
     bool spec_drafts = false;
     bool inkling2_exps_scale = false;
+    bool nemochonk_ssd = false;
     bool inkling2_rel_bias_chunk = false;
     bool long_context_graph = false;
     bool kpool_tiled_select = false;
@@ -6222,6 +6391,10 @@ int main(int argc, char ** argv) {
         }
         if (strcmp(argv[i], "--inkling2-exps-scale") == 0) {
             inkling2_exps_scale = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--nemochonk-ssd") == 0) {
+            nemochonk_ssd = true;
             continue;
         }
         if (strcmp(argv[i], "--inkling2-rel-bias-chunk") == 0) {
@@ -6313,6 +6486,9 @@ int main(int argc, char ** argv) {
         }
         if (inkling2_exps_scale) {
             return test_inkling2_exps_scale(seed, log_level);
+        }
+        if (nemochonk_ssd) {
+            return test_nemochonk_ssd(seed, log_level);
         }
         if (inkling2_rel_bias_chunk) {
             return test_inkling2_rel_bias_chunk(seed, log_level);

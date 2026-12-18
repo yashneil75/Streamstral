@@ -168,7 +168,7 @@ struct tensors {
 // conversion, dot dispatch, SiTU implementation, I/O, or reduction functions.
 static std::vector<float> reference(const fixture & f, int layer, const std::vector<float> & input,
         const std::vector<int32_t> & ids, const std::vector<float> & weights, float beta, float linear_beta,
-        const float * expert_norm = nullptr) {
+        const float * expert_norm = nullptr, float relu_clamp = 0.0f) {
     std::vector<float> output(f.latent, 0);
     if (std::none_of(ids.begin(), ids.end(), [](int32_t id) { return id >= 0; })) { return output; }
     const size_t max_nodes = 2048;
@@ -191,6 +191,8 @@ static std::vector<float> reference(const fixture & f, int layer, const std::vec
         ggml_tensor * u = ggml_mul_mat(ctx, matrices[0], x);
         ggml_tensor * z;
         if (f.ungated) {
+            // the graph's soft clamp of a squared ReLU (NemoChonk): relu(L*tanh(u/L))^2
+            if (relu_clamp > 0) { u = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, u, 1.0f / relu_clamp)), relu_clamp); }
             z = ggml_sqr(ctx, ggml_relu(ctx, u));
         } else {
             ggml_tensor * g = ggml_mul_mat(ctx, matrices[1], x);
@@ -367,6 +369,39 @@ static void ungated_expert_test(int threads, int ring) {
             std::string("ungated unnorm ordered decode: ") + error);
     }
     compare();
+
+    // Ungated ReLU² of a soft clamp (as nemochonk uses), with a limit near the fixture's activations so that the clamp
+    // bends them: grouped prefill and multi-row decode match the graph, which the unclamped output does not.
+    const float limit = 0.05f;
+    const std::vector<float> unclamped = expected;
+    expected.clear();
+    for (int t = 0; t < ntokens; ++t) {
+        const auto x = b.x.begin() + size_t(t) * f.latent;
+        const auto ids = b.ids.begin() + size_t(t) * nslots;
+        const auto weights = b.weights.begin() + size_t(t) * nslots;
+        const auto row = reference(f, 1, {x, x + f.latent}, {ids, ids + nslots}, {weights, weights + nslots},
+            0.0f, 0.0f, nullptr, limit);
+        expected.insert(expected.end(), row.begin(), row.end());
+    }
+    float bent = 0.0f;
+    for (size_t i = 0; i < expected.size(); ++i) { bent = std::max(bent, std::abs(expected[i] - unclamped[i])); }
+    require(bent > 1e-4f, "the soft clamp fixture does not bend the activations");
+    const ssd_cpu_sink_activation clamped{ SSD_CPU_SINK_ACTIVATION_RELU_SQR, 0, 0, limit, nullptr, 0.0f };
+    require(ssd_cpu_prefill_run_activation(exec.prefill.get(), 1, b.x.data(), b.ids.data(), b.weights.data(), nslots,
+        ntokens, &clamped, actual.data(), &prefill, error, sizeof(error)), std::string("clamped prefill: ") + error);
+    compare();
+    require(ssd_cpu_sink_run_rows(exec.sink.get(), 1, b.x.data(), b.ids.data(), b.weights.data(), nslots,
+        ntokens, &clamped, actual.data(), &decode, error, sizeof(error)), std::string("clamped decode: ") + error);
+    compare();
+    for (const float bad : { -1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() }) {
+        auto rejected = clamped;
+        rejected.swiglu_limit = bad;
+        require(!ssd_cpu_prefill_run_activation(exec.prefill.get(), 1, b.x.data(), b.ids.data(), b.weights.data(),
+            nslots, ntokens, &rejected, actual.data(), &prefill, error, sizeof(error)) &&
+            !ssd_cpu_sink_run_rows(exec.sink.get(), 1, b.x.data(), b.ids.data(), b.weights.data(), nslots,
+            ntokens, &rejected, actual.data(), &decode, error, sizeof(error)),
+            "a squared ReLU took a negative or non-finite soft clamp");
+    }
 }
 
 static std::vector<float> reference_batch(fixture & f, int layer, const batch & b, float linear_beta = 25) {

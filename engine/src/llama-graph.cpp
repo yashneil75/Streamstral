@@ -91,8 +91,8 @@ static bool want_range_kq_mask(
         return false;
     }
     // T5 passes kq_b != nullptr to build_attn_mha (disabling flash attention);
-    // Kimi-K3.1 still needs a dense attention mask for its indexer fallback.
-    if (arch == LLM_ARCH_T5 || arch == LLM_ARCH_T5ENCODER || arch == LLM_ARCH_KIMI_K31 ||
+    // Kimi-K3.1 and NemoChonk still need a dense attention mask for their indexer fallback.
+    if (arch == LLM_ARCH_T5 || arch == LLM_ARCH_T5ENCODER || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_NEMOCHONK ||
         arch == LLM_ARCH_MINIMAX_M3 ||
         arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
         return false;
@@ -1913,6 +1913,14 @@ llm_graph_qkv llm_graph_context::build_qkv(
 }
 
 
+// relu(x), or relu(L*tanh(x/L)) with L = limit > 0, the soft clamp of NemoChonk's squared ReLU
+static ggml_tensor * build_relu_clamp(ggml_context * ctx, ggml_tensor * x, float limit) {
+    if (limit > 0) {
+        x = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, x, 1.0f/limit)), limit);
+    }
+    return ggml_relu(ctx, x);
+}
+
 ggml_tensor * llm_graph_context::build_ffn(
          ggml_tensor * cur,
          ggml_tensor * up,
@@ -2040,7 +2048,7 @@ ggml_tensor * llm_graph_context::build_ffn(
             } break;
         case LLM_FFN_RELU_SQR:
             {
-                cur = ggml_relu(ctx0, cur);
+                cur = build_relu_clamp(ctx0, cur, hparams.relu_clamp);
                 cb(cur, "ffn_relu", il);
 
                 cur = ggml_sqr(ctx0, cur);
@@ -2122,7 +2130,7 @@ llama_expert_gating_func_type gating_op,
         default: return nullptr; // the selection does not follow the logits alone
     }
     if (next_exp_probs_b) {
-        probs = ggml_add(ctx0, probs, next_exp_probs_b);
+        probs = ggml_add(ctx0, hparams.router_bias_on_logits ? logits : probs, next_exp_probs_b);
     }
     // every rank the next router selects: the sink reads the first prefetch.depth of them and keeps
     // statistics of all (a full sort, so the first k are the same at any width)
@@ -2266,7 +2274,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // leave probs unbiased as it's later used to get expert weights
     ggml_tensor * selection_probs = probs;
     if (exp_probs_b != nullptr) {
-        selection_probs = ggml_add(ctx0, probs, exp_probs_b);
+        selection_probs = ggml_add(ctx0, hparams.router_bias_on_logits ? logits : probs, exp_probs_b);
         cb(selection_probs, "ffn_moe_probs_biased", il);
     }
 
@@ -2610,6 +2618,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 break;
             case llama_ssd::expert_activation::relu_sqr:
                 descriptor->activation.kind = SSD_CPU_SINK_ACTIVATION_RELU_SQR;
+                descriptor->activation.swiglu_limit = execution.clamp; // 0: unclamped
                 break;
             case llama_ssd::expert_activation::situ:
                 descriptor->activation.kind = SSD_CPU_SINK_ACTIVATION_SITU;
@@ -2885,7 +2894,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // TODO: add support for gated squared relu
                 GGML_ABORT("fatal error: gated squared relu not implemented");
             } else {
-                cur = ggml_relu(ctx0, cur);
+                cur = build_relu_clamp(ctx0, cur, hparams.relu_clamp);
                 cur = ggml_sqr(ctx0, cur);
                 cb(cur, "ffn_moe_relu_sqr", il);
             } break;
@@ -3752,8 +3761,11 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * sinks,
         ggml_tensor * v_mla, // TODO: remove
             float     kq_scale,
-            int       il) const {
+            int       il,
+        ggml_tensor * mask,
+            int64_t   n_kv_max) const {
     GGML_ASSERT(v_mla == nullptr);
+    GGML_ASSERT(mask != nullptr || n_kv_max == 0);
 
     const auto * mctx_cur = inp->mctx;
 
@@ -3785,13 +3797,13 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
     }
 
-    const auto & kq_mask = inp->get_kq_mask();
+    ggml_tensor * kq_mask = mask ? mask : inp->get_kq_mask();
 
     ggml_tensor * q = q_cur;
     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
 
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, sinks, v_mla, kq_scale, il);
+    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, sinks, v_mla, n_kv_max, kq_scale, il);
     cb(cur, "kqv_out", il);
 
     if (v_rot) {

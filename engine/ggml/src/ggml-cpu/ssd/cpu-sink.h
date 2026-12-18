@@ -168,6 +168,8 @@ GGML_BACKEND_API bool ssd_cpu_sink_run(
 // vectorized CPU kernel over each whole hidden row; no parameter.
 // GEGLU: gelu(g) * u (tanh approximation) as GGML_GLU_OP_GEGLU (ggml_geglu_split) computes it.
 // REGLU: relu(g) * u as GGML_GLU_OP_REGLU (ggml_reglu_split) computes it.
+// RELU_SQR (ungated): relu(u)^2; a limit L > 0 (NemoChonk) first bounds u to L*tanh(u/L), as the graph's scale,
+// tanh and scale ops compute it; L must be 0 or finite and > 1e-6.
 // SWIGLU_POST_CLAMP (Step35 / BailingMoE3): min(silu(g), L) * clamp(u, -L, L), using
 // ggml_vec_silu_f32 to match the unfused graph op bit-for-bit; L must be > 1e-6.
 // SWIGLU_OAI_MOE (MiniMax-M3): x = min(g, L), y = clamp(u, -L, L),
@@ -187,7 +189,7 @@ struct ssd_cpu_sink_activation {
     int32_t kind; // enum ssd_cpu_sink_activation_kind
     float   situ_beta;
     float   situ_linear_beta;
-    float   swiglu_limit; // SWIGLU_CLAMP only
+    float   swiglu_limit; // the clamped SwiGLU kinds' L, and RELU_SQR's soft clamp (0: none)
     // Optional borrowed normalization weights. RELU_SQR selects the expert's latent-length row
     // after RMS normalization, while gated activations multiply one shared row before RMS.
     const float * post_exp_norm;

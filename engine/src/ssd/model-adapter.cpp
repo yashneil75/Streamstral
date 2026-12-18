@@ -68,6 +68,9 @@ expert_requirements describe_experts(
             return {expert_quantization::executor_checked, expert_activation::relu_sqr, 0.0f, false, true};
         case LLM_ARCH_NEMOTRON_H_MOE:
             return {expert_quantization::executor_checked, expert_activation::relu_sqr, 0.0f, false, false};
+        case LLM_ARCH_NEMOCHONK:
+            // the squared ReLU of a soft clamp: relu(L*tanh(x/L))^2
+            return {expert_quantization::executor_checked, expert_activation::relu_sqr, hparams.relu_clamp, true, false};
         case LLM_ARCH_INKLING2:
         case LLM_ARCH_INKLING2_LOOP:
             if (has_nonuniform_ff_exp(hparams, 0)) {

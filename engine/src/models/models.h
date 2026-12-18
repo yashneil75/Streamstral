@@ -1140,6 +1140,21 @@ struct llm_build_mistral_large4 : public llm_graph_context {
     llm_build_mistral_large4(const llama_model & model, const llm_graph_params & params);
 };
 
+struct llm_build_nemochonk : public llm_build_delta_net_base {
+    llm_build_nemochonk(const llama_model & model, const llm_graph_params & params);
+
+    const llama_model & model;
+
+    // gated delta-product layer: ssm_householder_count delta-rule updates a token
+    ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
+
+    // MQA over the cells the lightning indexer selects
+    ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
+
+    // shortcut latent MoE: routed from `routed`, which the layer reads before its mixer
+    ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
+};
+
 struct llm_build_hy_v4_flash : public llm_graph_context {
     llm_build_hy_v4_flash(const llama_model & model, const llm_graph_params & params);
 

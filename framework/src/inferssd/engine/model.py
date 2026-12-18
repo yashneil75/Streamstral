@@ -29,7 +29,7 @@ from inferssd.machine.characteristics import (
 VERSION = 1
 # Header reads and the routed experts' layout; seconds even for many shards on a cold drive.
 TIMEOUT_S = 120.0
-UNGATED_ARCHITECTURES = frozenset({"ergo", "nemotron_h_moe"})
+UNGATED_ARCHITECTURES = frozenset({"ergo", "nemochonk", "nemotron_h_moe"})
 
 
 class Completed(Protocol):

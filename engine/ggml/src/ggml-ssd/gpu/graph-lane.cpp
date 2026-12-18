@@ -1230,6 +1230,12 @@ struct lane {
     ggml_tensor * activate(ggml_context * ctx, ggml_tensor * gate, ggml_tensor * up, const ssd_vram_activation & act) const {
         switch (act.kind) {
             case SSD_VRAM_ACTIVATION_RELU_SQR:
+                if (act.swiglu_limit > 0.0f) {
+                    // the soft clamp L*tanh(u/L)
+                    up = ggml_scale_inplace(ctx, up, 1.0f / act.swiglu_limit);
+                    up = ggml_tanh_inplace(ctx, up);
+                    up = ggml_scale_inplace(ctx, up, act.swiglu_limit);
+                }
                 return ggml_sqr_inplace(ctx, ggml_relu_inplace(ctx, up));
             case SSD_VRAM_ACTIVATION_SWIGLU: {
                 ggml_tensor * fused = ggml_swiglu_split(ctx, gate, up);
